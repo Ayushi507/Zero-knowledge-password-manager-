@@ -5,7 +5,7 @@ import { encryptData, decryptData } from '../utils/crypto';
 import { calculateVaultScore } from '../utils/security';
 
 export const useVault = () => {
-    const { key, isLocked } = useCrypto();
+    const { key, legacyKey, hasEnvelopeKey, isLocked } = useCrypto();
     const [rawEntries, setRawEntries] = useState<any[]>([]);
     const [decryptedEntries, setDecryptedEntries] = useState<any[]>([]);
     const [loading, setLoading] = useState(true);
@@ -40,17 +40,30 @@ export const useVault = () => {
                     // Backward compatibility: If no IV, it's plain text from Phase 1
                     if (!entry.iv) return entry;
 
-                    const cacheKey = `${entry._id}_${entry.updatedAt || entry.createdAt || ''}`;
+                    const cacheKey = `${entry._id}_${entry.updatedAt || entry.createdAt || ''}_${entry.encryptionScheme || 1}`;
                     if (decryptionCache.current.has(cacheKey)) {
                         return decryptionCache.current.get(cacheKey);
                     }
 
+                    const primaryKey = entry.encryptionScheme === 2 ? key : (legacyKey || key);
+                    const fallbackKey = primaryKey === key ? legacyKey : key;
+
                     try {
-                        const decrypted = await decryptData(entry, key);
+                        const decrypted = await decryptData(entry, primaryKey);
                         const fullEntry = { ...entry, ...decrypted };
                         decryptionCache.current.set(cacheKey, fullEntry);
                         return fullEntry;
-                    } catch (err) {
+                    } catch {
+                        if (fallbackKey && fallbackKey !== primaryKey) {
+                            try {
+                                const decrypted = await decryptData(entry, fallbackKey);
+                                const fullEntry = { ...entry, ...decrypted };
+                                decryptionCache.current.set(cacheKey, fullEntry);
+                                return fullEntry;
+                            } catch {
+                                // Fall through to Decryption Error
+                            }
+                        }
                         console.error('Decryption failed for entry:', entry._id);
                         return { ...entry, site: 'Decryption Error', username: '---' };
                     }
@@ -63,7 +76,7 @@ export const useVault = () => {
         };
 
         decryptAll();
-    }, [rawEntries, key, isLocked]);
+    }, [rawEntries, key, legacyKey, isLocked]);
 
     // Calculate score using decrypted entries or fallback raw entries
     const vaultScore = useMemo(() => {
@@ -91,7 +104,8 @@ export const useVault = () => {
             );
 
             await api.post('/vault', {
-                ...encryptedPayload
+                ...encryptedPayload,
+                encryptionScheme: hasEnvelopeKey ? 2 : 1
             });
 
             // Refresh entries to show the new one

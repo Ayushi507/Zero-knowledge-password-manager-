@@ -1,16 +1,29 @@
 'use client';
 
 import React, { createContext, useContext, useState, useCallback, useEffect } from 'react';
-import { deriveKey, generateSalt, encodeBinary, decodeBinary } from '@/utils/crypto';
+import { deriveKey, generateSalt, encodeBinary, decodeBinary, unwrapVaultKey } from '@/utils/crypto';
 import { LockdownOverlay } from './LockdownOverlay';
+
+interface EnvelopeKeyPayload {
+    encryptedVaultKey: string;
+    vaultKeyIv: string;
+}
 
 interface CryptoContextType {
     key: CryptoKey | null;
+    legacyKey: CryptoKey | null;
+    hasEnvelopeKey: boolean;
     isLocked: boolean;
     isBlurred: boolean;
     stealthMode: boolean;
     setStealthMode: (v: boolean) => void;
-    unlock: (password: string, userSalt?: string, validator?: (key: CryptoKey) => Promise<boolean>) => Promise<string | void>;
+    setSessionKey: (vaultKey: CryptoKey, isEnvelope?: boolean) => void;
+    unlock: (
+        password: string,
+        userSalt?: string,
+        validator?: (key: CryptoKey) => Promise<boolean>,
+        envelope?: EnvelopeKeyPayload | null
+    ) => Promise<string | void>;
     lock: () => void;
     dismissLockdown: () => void;
 }
@@ -19,6 +32,8 @@ const CryptoContext = createContext<CryptoContextType | undefined>(undefined);
 
 export const CryptoProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
     const [key, setKey] = useState<CryptoKey | null>(null);
+    const [legacyKey, setLegacyKey] = useState<CryptoKey | null>(null);
+    const [hasEnvelopeKey, setHasEnvelopeKey] = useState(false);
     const [isLocked, setIsLocked] = useState(false);
     const [isBlurred, setIsBlurred] = useState(false);
     const [stealthMode, setStealthMode] = useState(false);
@@ -31,6 +46,7 @@ export const CryptoProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     const lock = useCallback(() => {
         setKey(null);
+        setLegacyKey(null);
         setIsLocked(true);
         setIsBlurred(false);
         if (stealthMode) {
@@ -38,7 +54,20 @@ export const CryptoProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         }
     }, [stealthMode]);
 
-    const unlock = useCallback(async (password: string, userSalt?: string, validator?: (key: CryptoKey) => Promise<boolean>) => {
+    const setSessionKey = useCallback((vaultKey: CryptoKey, isEnvelope = true) => {
+        setKey(vaultKey);
+        setHasEnvelopeKey(isEnvelope);
+        setIsLocked(false);
+        setIsBlurred(false);
+        setWasEverUnlocked(true);
+    }, []);
+
+    const unlock = useCallback(async (
+        password: string,
+        userSalt?: string,
+        validator?: (key: CryptoKey) => Promise<boolean>,
+        envelope?: EnvelopeKeyPayload | null
+    ) => {
         try {
             let saltBuffer: ArrayBuffer;
             let saltBase64: string = '';
@@ -52,16 +81,29 @@ export const CryptoProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                 saltBase64 = encodeBinary(saltBuffer);
             }
 
-            const derivedKey = await deriveKey(password, saltBuffer as ArrayBuffer);
-            
-            if (validator) {
-                const isValid = await validator(derivedKey);
-                if (!isValid) {
-                    throw new Error('Invalid master password. Vault data could not be decrypted.');
+            const derivedPasswordKey = await deriveKey(password, saltBuffer as ArrayBuffer);
+
+            if (envelope?.encryptedVaultKey && envelope?.vaultKeyIv) {
+                const unwrappedDEK = await unwrapVaultKey(
+                    envelope.encryptedVaultKey,
+                    envelope.vaultKeyIv,
+                    derivedPasswordKey
+                );
+                setKey(unwrappedDEK);
+                setLegacyKey(derivedPasswordKey);
+                setHasEnvelopeKey(true);
+            } else {
+                if (validator) {
+                    const isValid = await validator(derivedPasswordKey);
+                    if (!isValid) {
+                        throw new Error('Invalid master password. Vault data could not be decrypted.');
+                    }
                 }
+                setKey(derivedPasswordKey);
+                setLegacyKey(derivedPasswordKey);
+                setHasEnvelopeKey(false);
             }
 
-            setKey(derivedKey);
             setIsLocked(false);
             setIsBlurred(false);
             setWasEverUnlocked(true);
@@ -131,7 +173,7 @@ export const CryptoProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     const showLockdown = isLocked && wasEverUnlocked;
 
     return (
-        <CryptoContext.Provider value={{ key, isLocked, isBlurred, stealthMode, setStealthMode, unlock, lock, dismissLockdown }}>
+        <CryptoContext.Provider value={{ key, legacyKey, hasEnvelopeKey, isLocked, isBlurred, stealthMode, setStealthMode, setSessionKey, unlock, lock, dismissLockdown }}>
             {showLockdown && <LockdownOverlay onDismiss={dismissLockdown} />}
 
             <div className={isBlurred ? 'blur-xl transition-all duration-500 scale-95 opacity-50 select-none pointer-events-none' : 'transition-all duration-300'}>

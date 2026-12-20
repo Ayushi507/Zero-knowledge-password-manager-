@@ -20,14 +20,27 @@ export const createSendToken = (user: any, statusCode: number, req: Request, res
 
     res.cookie('jwt', token, cookieOptions);
 
-    // Remove password from output
-    user.password = undefined;
+    // Strip sensitive secrets before returning user payload
+    const safeUser = {
+        _id: user._id,
+        email: user.email,
+        authProvider: user.authProvider,
+        vaultSalt: user.vaultSalt,
+        recoveryKeyEnabled: Boolean(user.recoveryKeyEnabled || user.recoveryHash),
+        recoveryKeyUpdatedAt: user.recoveryKeyUpdatedAt,
+        hasEnvelopeKey: Boolean(user.encryptedVaultKey && user.vaultKeyIv),
+        hasPasswordHint: Boolean(user.passwordHint),
+        encryptedVaultKey: user.encryptedVaultKey || undefined,
+        vaultKeyIv: user.vaultKeyIv || undefined,
+        createdAt: user.createdAt,
+        updatedAt: user.updatedAt
+    };
 
     res.status(statusCode).json({
         success: true,
         token,
         data: {
-            user
+            user: safeUser
         }
     });
 };

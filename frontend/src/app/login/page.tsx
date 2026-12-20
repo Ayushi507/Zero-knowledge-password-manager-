@@ -8,7 +8,8 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { motion } from 'framer-motion';
 import api from '@/services/api';
-import { deriveKey, encryptData, decodeBinary, deriveAuthHash } from '@/utils/crypto';
+import { deriveKey, encryptData, decodeBinary, deriveAuthHash, unwrapVaultKey } from '@/utils/crypto';
+import { useCrypto } from '@/components/CryptoContext';
 
 const VERIFY_TOKEN_KEY = 'zk_verify_token';
 const VERIFY_PLAINTEXT = 'zk-pass-verified';
@@ -18,6 +19,7 @@ export default function Login() {
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const router = useRouter();
+    const { setSessionKey } = useCrypto();
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
@@ -27,10 +29,12 @@ export default function Login() {
         try {
             const saltResponse = await api.get(`/auth/salt/${encodeURIComponent(formData.email)}`);
             const vaultSalt: string = saltResponse.data.vaultSalt;
+            const encryptedVaultKey: string | null = saltResponse.data.encryptedVaultKey || null;
+            const vaultKeyIv: string | null = saltResponse.data.vaultKeyIv || null;
 
             const authHash = await deriveAuthHash(formData.password, vaultSalt);
 
-            const response = await api.post('/auth/login', {
+            await api.post('/auth/login', {
                 email: formData.email,
                 authHash
             });
@@ -40,15 +44,27 @@ export default function Login() {
 
                 try {
                     const saltBuffer = decodeBinary(vaultSalt);
-                    const derivedKey = await deriveKey(formData.password, saltBuffer);
-                    const token = await encryptData(
-                        { verify: VERIFY_PLAINTEXT },
-                        derivedKey,
-                        saltBuffer
-                    );
-                    localStorage.setItem(VERIFY_TOKEN_KEY, JSON.stringify(token));
+                    const derivedPasswordKey = await deriveKey(formData.password, saltBuffer);
+
+                    if (encryptedVaultKey && vaultKeyIv) {
+                        const unwrappedDEK = await unwrapVaultKey(
+                            encryptedVaultKey,
+                            vaultKeyIv,
+                            derivedPasswordKey
+                        );
+                        localStorage.removeItem(VERIFY_TOKEN_KEY);
+                        setSessionKey(unwrappedDEK, true);
+                    } else {
+                        const token = await encryptData(
+                            { verify: VERIFY_PLAINTEXT },
+                            derivedPasswordKey,
+                            saltBuffer
+                        );
+                        localStorage.setItem(VERIFY_TOKEN_KEY, JSON.stringify(token));
+                        setSessionKey(derivedPasswordKey, false);
+                    }
                 } catch {
-                    // Non-critical
+                    // Non-critical; UnlockVault handles unlock if derivation fails
                 }
             }
 

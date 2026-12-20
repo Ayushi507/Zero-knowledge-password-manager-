@@ -1,11 +1,13 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useCrypto } from './CryptoContext';
 import { Shield, Key, AlertCircle, Loader2 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Input } from './Input';
 import { decryptData } from '@/utils/crypto';
+import api from '@/services/api';
+import Link from 'next/link';
 
 const VERIFY_TOKEN_KEY = 'zk_verify_token';
 const VERIFY_PLAINTEXT = 'zk-pass-verified';
@@ -15,6 +17,31 @@ export const UnlockVault: React.FC = () => {
     const [password, setPassword] = useState('');
     const [error, setError] = useState<string | null>(null);
     const [isUnlocking, setIsUnlocking] = useState(false);
+    const [serverUser, setServerUser] = useState<{
+        vaultSalt?: string;
+        encryptedVaultKey?: string;
+        vaultKeyIv?: string;
+    } | null>(null);
+
+    useEffect(() => {
+        if (key) return;
+        let active = true;
+        api.get('/auth/me')
+            .then((res) => {
+                if (!active) return;
+                const u = res.data?.data?.user;
+                if (u) {
+                    setServerUser(u);
+                    if (u.vaultSalt) {
+                        localStorage.setItem('zk_vault_salt', u.vaultSalt);
+                    }
+                }
+            })
+            .catch(() => {
+                // Keep using localStorage fallback
+            });
+        return () => { active = false; };
+    }, [key]);
 
     if (key) return null;
 
@@ -26,8 +53,15 @@ export const UnlockVault: React.FC = () => {
         setError(null);
 
         try {
-            const storedSalt = localStorage.getItem('zk_vault_salt') || undefined;
-            const storedToken = localStorage.getItem(VERIFY_TOKEN_KEY);
+            const storedSalt = serverUser?.vaultSalt || localStorage.getItem('zk_vault_salt') || undefined;
+            const envelope = serverUser?.encryptedVaultKey && serverUser?.vaultKeyIv
+                ? {
+                    encryptedVaultKey: serverUser.encryptedVaultKey,
+                    vaultKeyIv: serverUser.vaultKeyIv,
+                }
+                : null;
+
+            const storedToken = !envelope ? localStorage.getItem(VERIFY_TOKEN_KEY) : null;
 
             const validator = storedToken
                 ? async (derivedKey: CryptoKey): Promise<boolean> => {
@@ -44,13 +78,13 @@ export const UnlockVault: React.FC = () => {
                 }
                 : undefined;
 
-            const finalSalt = await unlock(password, storedSalt, validator);
+            const finalSalt = await unlock(password, storedSalt, validator, envelope);
 
             if (finalSalt && !storedSalt) {
                 localStorage.setItem('zk_vault_salt', finalSalt);
             }
-        } catch (err: any) {
-            setError('Wrong password. Please try your master password again.');
+        } catch {
+            setError('Wrong master password. Please try again or use Forgot Master Password.');
         } finally {
             setIsUnlocking(false);
         }
@@ -116,7 +150,10 @@ export const UnlockVault: React.FC = () => {
                             </button>
                         </form>
 
-                        <div className="pt-4 border-t border-[#192837]/10 relative z-10 font-mono">
+                        <div className="pt-4 border-t border-[#192837]/10 relative z-10 font-mono space-y-2">
+                            <Link href="/forgot-password" className="inline-block text-xs font-semibold text-[#7342E2] hover:underline">
+                                Forgot Master Password?
+                            </Link>
                             <p className="text-[10px] text-[#192837]/60 uppercase tracking-widest leading-relaxed font-semibold">
                                 Zero Knowledge Security<br />
                                 <span className="text-[#7342E2]">Decryption runs 100% locally</span>

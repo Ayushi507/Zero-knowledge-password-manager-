@@ -1,39 +1,51 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import { Copy, Loader2 } from 'lucide-react';
+import { Loader2 } from 'lucide-react';
 import { Input } from '@/components/Input';
 import { Logo } from '@/components/Logo';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { motion } from 'framer-motion';
 import api from '@/services/api';
-import { generateSalt, encodeBinary, deriveKey, encryptData, deriveAuthHash } from '@/utils/crypto';
+import {
+    generateSalt,
+    encodeBinary,
+    deriveKey,
+    encryptData,
+    deriveAuthHash,
+    generateVaultKey,
+    wrapVaultKey,
+    deriveRecoveryWrappingKey,
+    deriveRecoveryAuthHash,
+} from '@/utils/crypto';
+import { generateRecoveryKey } from '@/utils/recoveryKit';
+import { RecoveryKitModal } from '@/components/RecoveryKitModal';
+import { useCrypto } from '@/components/CryptoContext';
 
 const VERIFY_TOKEN_KEY = 'zk_verify_token';
 const VERIFY_PLAINTEXT = 'zk-pass-verified';
 
 export default function Signup() {
-    const [formData, setFormData] = useState({ email: '', password: '' });
+    const [formData, setFormData] = useState({ email: '', password: '', passwordHint: '' });
     const [loading, setLoading] = useState(false);
     const [statusMessage, setStatusMessage] = useState<string | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [recoveryKey, setRecoveryKey] = useState<string | null>(null);
     const router = useRouter();
+    const { setSessionKey } = useCrypto();
 
     // Pre-warm Render backend on page mount
     useEffect(() => {
         api.get('/auth/salt/ping').catch(() => {});
     }, []);
 
-    const generateRecoveryKey = () => {
-        const bytes = crypto.getRandomValues(new Uint8Array(12));
-        const hex = Array.from(bytes).map(b => b.toString(16).padStart(2, '0')).join('').toUpperCase();
-        return `ALYRA-${hex.slice(0, 4)}-${hex.slice(4, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}`;
-    };
-
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
+        if (formData.password.length < 8) {
+            setError('Master Password must be at least 8 characters long.');
+            return;
+        }
         setLoading(true);
         setError(null);
         setStatusMessage('Deriving zero-knowledge keys...');
@@ -45,7 +57,22 @@ export default function Signup() {
             const saltBase64 = encodeBinary(salt.buffer as ArrayBuffer);
             localStorage.setItem('zk_vault_salt', saltBase64);
 
+            const recoverySalt = generateSalt();
+            const recoveryKeySalt = encodeBinary(recoverySalt.buffer as ArrayBuffer);
+
             const authHash = await deriveAuthHash(formData.password, saltBase64);
+            const recoveryAuthHash = await deriveRecoveryAuthHash(genKey, recoveryKeySalt);
+
+            setStatusMessage('Generating vault encryption envelope...');
+
+            // Generate random 256-bit Vault Key (DEK) and wrap it twice:
+            // 1. With Master Password key  2. With Emergency Recovery Key
+            const vaultKey = await generateVaultKey();
+            const passwordWrappingKey = await deriveKey(formData.password, salt.buffer as ArrayBuffer);
+            const recoveryWrappingKey = await deriveRecoveryWrappingKey(genKey, recoveryKeySalt);
+
+            const passwordWrapped = await wrapVaultKey(vaultKey, passwordWrappingKey);
+            const recoveryWrapped = await wrapVaultKey(vaultKey, recoveryWrappingKey);
 
             setStatusMessage('Connecting to secure server...');
 
@@ -53,21 +80,27 @@ export default function Signup() {
                 email: formData.email,
                 authHash,
                 vaultSalt: saltBase64,
-                recoveryKey: genKey
+                recoveryAuthHash,
+                encryptedVaultKey: passwordWrapped.wrappedKey,
+                vaultKeyIv: passwordWrapped.iv,
+                encryptedVaultKeyByRecovery: recoveryWrapped.wrappedKey,
+                recoveryKeyIv: recoveryWrapped.iv,
+                recoveryKeySalt,
+                passwordHint: formData.passwordHint.trim() || undefined,
             });
 
             setStatusMessage('Encrypting initial vault state...');
 
-            const derivedKey = await deriveKey(formData.password, salt.buffer as ArrayBuffer);
-            const localToken = await encryptData(
+            const verifyPayload = await encryptData(
                 { verify: VERIFY_PLAINTEXT },
-                derivedKey,
+                vaultKey,
                 salt.buffer as ArrayBuffer
             );
-            localStorage.setItem(VERIFY_TOKEN_KEY, JSON.stringify(localToken));
+            localStorage.removeItem(VERIFY_TOKEN_KEY);
 
-            await api.post('/vault', { ...localToken });
+            await api.post('/vault', { ...verifyPayload, encryptionScheme: 2 });
 
+            setSessionKey(vaultKey, true);
             setRecoveryKey(genKey);
         } catch (err: any) {
             setError(typeof err === 'string' ? err : err?.message || 'Signup failed');
@@ -119,6 +152,14 @@ export default function Signup() {
                             required
                             value={formData.password}
                             onChange={(e) => setFormData({ ...formData, password: e.target.value })}
+                        />
+                        <Input
+                            label="Master Password Hint (Optional)"
+                            type="text"
+                            placeholder="Don't write your actual password"
+                            maxLength={120}
+                            value={formData.passwordHint}
+                            onChange={(e) => setFormData({ ...formData, passwordHint: e.target.value })}
                         />
                         
                         {statusMessage && (
@@ -174,38 +215,14 @@ export default function Signup() {
                 </p>
             </motion.div>
 
-            {/* Recovery Kit Overlay */}
-            {recoveryKey && (
-                <div className="fixed inset-0 z-50 bg-[#192837]/60 backdrop-blur-xs flex items-center justify-center p-6">
-                    <div className="bg-white border border-[#192837]/10 max-w-md w-full rounded-[24px] p-8 space-y-6 shadow-2xl">
-                        <div className="text-center space-y-2">
-                            <div className="w-12 h-12 rounded-2xl bg-[#7342E2]/10 text-[#7342E2] mx-auto flex items-center justify-center font-bold text-xl">
-                                🔑
-                            </div>
-                            <h2 className="font-heading text-2xl font-bold text-[#192837] tracking-tight">Save Your Recovery Kit</h2>
-                            <p className="text-xs text-[#192837]/70 leading-relaxed font-body">
-                                Because Alyra Lock is zero-knowledge, this 24-character key is the ONLY way to recover your account if you forget your master password.
-                            </p>
-                        </div>
-
-                        <div className="bg-[#F2F2EE] border border-[#192837]/15 p-4 rounded-xl text-center font-mono text-sm tracking-wider text-[#192837] font-bold select-all">
-                            {recoveryKey}
-                        </div>
-
-                        <button 
-                            type="button" 
-                            className="w-full h-11 font-semibold gap-2 bg-[#7342E2] hover:bg-[#6836D1] text-white rounded-full shadow-md flex items-center justify-center"
-                            onClick={() => {
-                                navigator.clipboard.writeText(recoveryKey);
-                                router.push('/dashboard');
-                            }}
-                        >
-                            <Copy size={16} />
-                            Copy Key &amp; Proceed to Vault
-                        </button>
-                    </div>
-                </div>
-            )}
+            {/* Emergency Recovery Kit Modal */}
+            <RecoveryKitModal
+                isOpen={Boolean(recoveryKey)}
+                email={formData.email}
+                recoveryKey={recoveryKey || ''}
+                ctaLabel="Proceed to My Vault"
+                onComplete={() => router.push('/dashboard')}
+            />
         </div>
     );
 }

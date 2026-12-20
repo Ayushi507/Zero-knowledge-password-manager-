@@ -36,6 +36,54 @@ const userSchema = new mongoose.Schema({
     recoveryHash: {
         type: String,
         select: false
+    },
+    // Envelope encryption (v2) — wrapped Data Encryption Key (DEK) ciphertexts only
+    encryptedVaultKey: {
+        type: String,
+        select: false
+    },
+    vaultKeyIv: {
+        type: String,
+        select: false
+    },
+    encryptedVaultKeyByRecovery: {
+        type: String,
+        select: false
+    },
+    recoveryKeyIv: {
+        type: String,
+        select: false
+    },
+    recoveryKeySalt: {
+        type: String,
+        select: false
+    },
+    recoveryKeyEnabled: {
+        type: Boolean,
+        default: false
+    },
+    recoveryKeyUpdatedAt: {
+        type: Date
+    },
+    passwordHint: {
+        type: String,
+        maxlength: [120, 'Password hint cannot exceed 120 characters'],
+        trim: true,
+        select: false
+    },
+    // OTP fallback for vault reset (hashed, expiring, attempt-limited)
+    resetOtpHash: {
+        type: String,
+        select: false
+    },
+    resetOtpExpires: {
+        type: Date,
+        select: false
+    },
+    resetOtpAttempts: {
+        type: Number,
+        default: 0,
+        select: false
     }
 }, { timestamps: true });
 

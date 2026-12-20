@@ -1,11 +1,12 @@
 'use client';
 
-import { useState, useRef } from 'react';
-import { Plus, Search, LogOut, Key, Star, Zap, Eye, EyeOff, PlayCircle, Lock, ShieldCheck, Download, Upload, Sparkles, Loader2 } from 'lucide-react';
+import { useState, useRef, useEffect } from 'react';
+import { Plus, Search, LogOut, Key, Star, Zap, Eye, EyeOff, PlayCircle, Lock, ShieldCheck, Download, Upload, Sparkles, Loader2, AlertTriangle } from 'lucide-react';
 import { useVault } from '@/hooks/useVault';
 import { VaultCard } from '@/components/VaultCard';
 import { AddEntryModal } from '@/components/AddEntryModal';
 import { PasswordGenerator } from '@/components/PasswordGenerator';
+import { RecoverySettingsModal } from '@/components/RecoverySettingsModal';
 import { exportVaultToCSV, exportVaultToJSON, parseImportFile } from '@/utils/exportImport';
 import api from '@/services/api';
 import { useRouter } from 'next/navigation';
@@ -21,10 +22,24 @@ export default function Dashboard() {
     const [searchQuery, setSearchQuery] = useState('');
     const [isModalOpen, setIsModalOpen] = useState(false);
     const [isGeneratorOpen, setIsGeneratorOpen] = useState(false);
+    const [isRecoveryOpen, setIsRecoveryOpen] = useState(false);
+    const [currentUser, setCurrentUser] = useState<any>(null);
     const [isImporting, setIsImporting] = useState(false);
     const [viewMode, setViewMode] = useState<'all' | 'security' | 'favorites'>('all');
     const fileInputRef = useRef<HTMLInputElement>(null);
     const router = useRouter();
+
+    useEffect(() => {
+        let active = true;
+        api.get('/auth/me')
+            .then((res) => {
+                if (active && res.data?.data?.user) {
+                    setCurrentUser(res.data.data.user);
+                }
+            })
+            .catch(() => {});
+        return () => { active = false; };
+    }, []);
 
     const filteredEntries = entries.filter((entry) => {
         const matchesSearch = (entry.site ?? '').toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -165,6 +180,19 @@ export default function Dashboard() {
                             <Star size={16} className={viewMode === 'favorites' ? "text-purple-600" : ""} />
                             Favorites
                         </button>
+
+                        <button 
+                            className="w-full flex items-center justify-between gap-3 px-4 py-3 text-xs font-mono font-semibold tracking-wider rounded-2xl transition-all text-[#192837]/70 hover:text-[#192837] hover:bg-[#F2F2EE]"
+                            onClick={() => setIsRecoveryOpen(true)}
+                        >
+                            <span className="flex items-center gap-3">
+                                <ShieldCheck size={16} className={currentUser && !currentUser.recoveryKeyEnabled ? 'text-amber-600' : 'text-emerald-600'} />
+                                Security &amp; Recovery
+                            </span>
+                            {currentUser && !currentUser.recoveryKeyEnabled && (
+                                <span className="w-2 h-2 rounded-full bg-amber-500" />
+                            )}
+                        </button>
                     </nav>
 
                     {/* Import / Export Controls */}
@@ -218,6 +246,27 @@ export default function Dashboard() {
 
                 {/* Main Content Area */}
                 <main className="flex-1 space-y-6">
+                    {/* Recovery Kit Missing Warning Banner (Legacy & OAuth accounts) */}
+                    {currentUser && !currentUser.recoveryKeyEnabled && !isLocked && (
+                        <div className="bg-amber-50 border border-amber-300 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <div className="flex items-start gap-3">
+                                <AlertTriangle size={18} className="text-amber-700 shrink-0 mt-0.5" />
+                                <div>
+                                    <p className="text-xs font-bold text-amber-900">Emergency Recovery Kit Not Set Up</p>
+                                    <p className="text-[11px] text-amber-900/80 leading-relaxed">
+                                        If you ever forget your Master Password, you won&rsquo;t be able to restore your saved passwords without a Recovery Kit.
+                                    </p>
+                                </div>
+                            </div>
+                            <button
+                                onClick={() => setIsRecoveryOpen(true)}
+                                className="shrink-0 px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold rounded-full shadow-xs transition-all"
+                            >
+                                Set Up Recovery Kit
+                            </button>
+                        </div>
+                    )}
+
                     {/* Command Search Toolbar */}
                     <div className="bg-[#F2F2EE] border border-[#192837]/10 p-3 rounded-2xl flex flex-col sm:flex-row gap-3 justify-between items-center shadow-xs">
                         <div className="relative w-full sm:w-80">
@@ -328,6 +377,15 @@ export default function Dashboard() {
                 isOpen={isModalOpen}
                 onClose={() => setIsModalOpen(false)}
                 onAdd={addEntry}
+            />
+
+            <RecoverySettingsModal
+                isOpen={isRecoveryOpen}
+                onClose={() => setIsRecoveryOpen(false)}
+                user={currentUser}
+                entries={entries}
+                onUserUpdated={(updated) => setCurrentUser(updated)}
+                onVaultMigrated={refresh}
             />
 
             <UnlockVault />

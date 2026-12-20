@@ -22,6 +22,12 @@ const vaultEntrySchema = new mongoose.Schema({
         type: Number,
         default: 1
     },
+    // 1 = legacy password-derived key, 2 = DEK envelope encryption
+    encryptionScheme: {
+        type: Number,
+        enum: [1, 2],
+        default: 1
+    },
     favorite: {
         type: Boolean,
         default: false

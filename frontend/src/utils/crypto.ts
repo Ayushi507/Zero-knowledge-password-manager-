@@ -188,3 +188,166 @@ export async function deriveAuthHash(password: string, saltBase64: string): Prom
 
     return toBase64(hashBuffer);
 }
+
+/**
+ * Generates a random extractable 256-bit AES-GCM Data Encryption Key (DEK / Vault Key).
+ * Vault entries are encrypted with this DEK so changing or recovering the Master Password
+ * only re-wraps the DEK — 100% of saved passwords stay intact and readable.
+ */
+export async function generateVaultKey(): Promise<CryptoKey> {
+    return crypto.subtle.generateKey(
+        {
+            name: KEY_ALGO,
+            length: KEY_LENGTH,
+        },
+        true,
+        ['encrypt', 'decrypt']
+    );
+}
+
+/**
+ * Encrypts (wraps) a Vault Key (DEK) with a wrapping key derived from
+ * either the Master Password or the Emergency Recovery Key.
+ */
+export async function wrapVaultKey(
+    vaultKey: CryptoKey,
+    wrappingKey: CryptoKey
+): Promise<{ wrappedKey: string; iv: string }> {
+    validateInput(vaultKey, 'Vault Key');
+    validateInput(wrappingKey, 'Wrapping Key');
+
+    const rawKey = await crypto.subtle.exportKey('raw', vaultKey);
+    const iv = crypto.getRandomValues(new Uint8Array(IV_SIZE));
+
+    const wrappedBuffer = await crypto.subtle.encrypt(
+        {
+            name: KEY_ALGO,
+            iv,
+        },
+        wrappingKey,
+        rawKey
+    );
+
+    return {
+        wrappedKey: toBase64(wrappedBuffer),
+        iv: toBase64(iv.buffer),
+    };
+}
+
+/**
+ * Decrypts (unwraps) a Vault Key (DEK) using a wrapping key derived from
+ * either the Master Password or the Emergency Recovery Key.
+ */
+export async function unwrapVaultKey(
+    wrappedKeyBase64: string,
+    ivBase64: string,
+    wrappingKey: CryptoKey
+): Promise<CryptoKey> {
+    validateInput(wrappedKeyBase64, 'Wrapped Vault Key');
+    validateInput(ivBase64, 'IV');
+    validateInput(wrappingKey, 'Wrapping Key');
+
+    try {
+        const wrappedBuffer = fromBase64(wrappedKeyBase64);
+        const ivBuffer = fromBase64(ivBase64);
+
+        const rawKey = await crypto.subtle.decrypt(
+            {
+                name: KEY_ALGO,
+                iv: new Uint8Array(ivBuffer),
+            },
+            wrappingKey,
+            wrappedBuffer
+        );
+
+        return crypto.subtle.importKey(
+            'raw',
+            rawKey,
+            { name: KEY_ALGO, length: KEY_LENGTH },
+            true,
+            ['encrypt', 'decrypt']
+        );
+    } catch {
+        throw new Error('Could not unlock vault key. Check your Master Password or Recovery Key.');
+    }
+}
+
+/**
+ * Derives a 256-bit wrapping key from a password and salt (non-extractable).
+ */
+export async function deriveWrappingKey(password: string, saltBase64: string): Promise<CryptoKey> {
+    const saltBuffer = fromBase64(saltBase64);
+    return deriveKey(password, saltBuffer);
+}
+
+/**
+ * Derives a domain-separated 256-bit AES-GCM wrapping key from a normalized Recovery Key.
+ */
+export async function deriveRecoveryWrappingKey(
+    normalizedRecoveryKey: string,
+    saltBase64: string
+): Promise<CryptoKey> {
+    validateInput(normalizedRecoveryKey, 'Recovery Key');
+    validateInput(saltBase64, 'Recovery Salt');
+
+    const encoder = new TextEncoder();
+    const wrapSaltBytes = encoder.encode('zk-recovery-wrap-' + saltBase64);
+
+    const baseKey = await crypto.subtle.importKey(
+        'raw',
+        encoder.encode(normalizedRecoveryKey),
+        'PBKDF2',
+        false,
+        ['deriveKey']
+    );
+
+    return crypto.subtle.deriveKey(
+        {
+            name: 'PBKDF2',
+            salt: wrapSaltBytes,
+            iterations: ITERATIONS,
+            hash: 'SHA-256',
+        },
+        baseKey,
+        { name: KEY_ALGO, length: KEY_LENGTH },
+        false,
+        ['encrypt', 'decrypt']
+    );
+}
+
+/**
+ * Derives a server-side verification hash from a normalized Recovery Key.
+ * Domain-separated from deriveRecoveryWrappingKey so the raw Recovery Key
+ * NEVER leaves the user's browser.
+ */
+export async function deriveRecoveryAuthHash(
+    normalizedRecoveryKey: string,
+    saltBase64: string
+): Promise<string> {
+    validateInput(normalizedRecoveryKey, 'Recovery Key');
+    validateInput(saltBase64, 'Recovery Salt');
+
+    const encoder = new TextEncoder();
+    const authSaltBytes = encoder.encode('zk-recovery-auth-' + saltBase64);
+
+    const baseKey = await crypto.subtle.importKey(
+        'raw',
+        encoder.encode(normalizedRecoveryKey),
+        'PBKDF2',
+        false,
+        ['deriveBits']
+    );
+
+    const hashBuffer = await crypto.subtle.deriveBits(
+        {
+            name: 'PBKDF2',
+            salt: authSaltBytes,
+            iterations: 100_000,
+            hash: 'SHA-256',
+        },
+        baseKey,
+        256
+    );
+
+    return toBase64(hashBuffer);
+}

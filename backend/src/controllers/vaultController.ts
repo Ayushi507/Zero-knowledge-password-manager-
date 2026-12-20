@@ -20,7 +20,7 @@ export const getAllEntries = async (req: Request, res: Response, next: NextFunct
 
 export const createEntry = async (req: Request, res: Response, next: NextFunction) => {
     try {
-        const { encryptedData, iv, salt, version, favorite } = req.body;
+        const { encryptedData, iv, salt, version, encryptionScheme, favorite } = req.body;
         
         const newEntry = await VaultEntry.create({
             userId: req.user._id,
@@ -28,6 +28,7 @@ export const createEntry = async (req: Request, res: Response, next: NextFunctio
             iv,
             salt,
             version,
+            encryptionScheme: encryptionScheme || 1,
             favorite
         });
 
@@ -64,7 +65,7 @@ export const deleteEntry = async (req: Request, res: Response, next: NextFunctio
 
 export const updateEntry = async (req: Request, res: Response, next: NextFunction) => {
     try {
-        const { version, encryptedData, iv, salt, favorite } = req.body;
+        const { version, encryptedData, iv, salt, encryptionScheme, favorite } = req.body;
 
         // Atomic Optimistic Concurrency Control
         const query: any = { _id: req.params.id, userId: req.user._id };
@@ -76,6 +77,7 @@ export const updateEntry = async (req: Request, res: Response, next: NextFunctio
             ...(encryptedData !== undefined && { encryptedData }),
             ...(iv !== undefined && { iv }),
             ...(salt !== undefined && { salt }),
+            ...(encryptionScheme !== undefined && { encryptionScheme }),
             ...(favorite !== undefined && { favorite }),
             $inc: { version: 1 }
         };
